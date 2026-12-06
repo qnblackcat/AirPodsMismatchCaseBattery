@@ -1,0 +1,11 @@
+#!/bin/sh
+case "$1" in
+	remove|purge)
+		killall bluetoothd 2>/dev/null
+		# Debug logs (ACB-<process>.log / .old.log). Real system paths: directly on rootless, under /rootfs on roothide.
+		for root in "" /rootfs; do
+			rm -f "$root"/private/var/mobile/tmp/ACB-*.log "$root"/private/var/tmp/ACB-*.log
+		done
+		;;
+esac
+exit 0
