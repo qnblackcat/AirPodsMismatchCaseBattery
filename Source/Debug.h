@@ -7,7 +7,7 @@
 
 // Appends a line to /var/mobile/tmp/ACB-<process>.log
 // (on roothide read it at /rootfs/private/var/mobile/tmp/ACB-bluetoothd.log; on iOS 16 /private/var/tmp).
-// Over 2 MB the log is moved to ACB-<process>.old.log and a new one is started.
+// At 1 MiB the next write rotates the log to ACB-<process>.old.log and starts a new one.
 void ACBLog(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
 NSString *ACBHex(const uint8_t *p, size_t n);
 // YES when the value for `key` changed, or `interval` seconds have passed since the last YES.

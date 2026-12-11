@@ -5,6 +5,8 @@
 
 // CaseTrack.x
 NSString *ACBCurrentCaseID(void);   // current UUID of the case's Find My near-owner advertisement, or nil
+BOOL ACBMayDecodeCaseID(NSString *ident, uint64_t *generation);
+BOOL ACBConfirmCaseID(NSString *ident, uint64_t generation);
 void ACBInitCaseTrack(void);
 
 // CaseKey.x: runtime pointers of the parser, serial-for-address and ccecb_one_shot, offset of the key dictionary

@@ -26,7 +26,7 @@ void ACBLog(NSString *fmt, ...) {
     NSData *line = [[NSString stringWithFormat:@"[%@] %@\n", ts, msg] dataUsingEncoding:NSUTF8StringEncoding];
     // Size limit: once the log passes kLogMaxBytes it is renamed to ACB-<process>.old.log (replacing the previous one)
     // and a new log starts, so at most ~2 x kLogMaxBytes stay on disk. If the rename is refused, the log is truncated.
-    static const long kLogMaxBytes = 2 * 1024 * 1024;
+    static const long kLogMaxBytes = 1024 * 1024;
     static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
     os_unfair_lock_lock(&lock);
     for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {

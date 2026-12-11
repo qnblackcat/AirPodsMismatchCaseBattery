@@ -9,19 +9,18 @@
 #import "Debug.h"
 
 static uint32_t gKeyDictOff;
-static __thread BOOL tInParse;   // inside the advertisement parser
-static __thread BOOL tSNFaked;   // the case serial was just returned in place of nil
-static __thread void *tKeyMgr;   // mgr of the advertisement parser (= mgr of the key lookup, see below)
-
-// DISABLED: TEST showed the key lookup's mgr is always the parser's mgr (3602 of 3602), so the ACBKeyLookup hook
-// below is not needed; tKeyMgr is taken from the parser hook instead. Re-enable if "REJECTED" ever shows up.
-// #ifdef ACB_DEBUG
-// static __thread void *tParseMgr;
-// #endif
+// Each invocation owns its lookup result, including when the parser is re-entered.
+typedef struct {
+    void *manager;
+    NSString *__strong ident;
+    NSData *__strong key;
+    uint64_t generation;
+} ACBPacket;
+static __thread ACBPacket *tPacket;
 
 // Case serial in the key dictionary: a 10-character key without spaces (earbud serials are 12 characters,
 // addresses look like "Public ..."). With several candidates (several paired AirPods) do not guess: return nil.
-static NSString *ACBCaseSN(void *mgr) {
+static NSString *ACBCaseSN(void *mgr, NSData **key) {
     void *raw = *(void **)((char *)mgr + gKeyDictOff);
     id dict = (__bridge id)raw;
     if (![dict isKindOfClass:[NSDictionary class]]) return nil;
@@ -39,7 +38,9 @@ static NSString *ACBCaseSN(void *mgr) {
     if (count != 1 && ACBShouldLog(@"casesn", [NSString stringWithFormat:@"%lu", (unsigned long)count], 300))
         ACBLog(@"case SN candidates = %lu, not substituting. keys: %@", (unsigned long)count, [(NSDictionary *)dict allKeys]);
 #endif
-    return count == 1 ? found : nil;
+    if (count != 1) return nil;
+    *key = dict[found];
+    return found;
 }
 
 // Observed AccessoryStatus plaintext: 15 20 0X <case> <L> <R> ... (battery 0-100, bit 0x80 = charging, 0xff = unknown).
@@ -56,41 +57,30 @@ static BOOL ACBPlainLooksValid(const uint8_t *p) {
 %group CaseKey
 
 %hookf(uint64_t, ACBParseAdv, void *mgr, void *addr, void *rec) {
-    tInParse = YES;
-    tKeyMgr = mgr;
-    uint64_t r = %orig;
-    tInParse = NO;
-    tKeyMgr = NULL;
-    tSNFaked = NO;
-    return r;
+    ACBPacket packet = { .manager = mgr };
+    ACBPacket *outer = tPacket;
+    tPacket = &packet;
+    @try {
+        return %orig;
+    } @finally {
+        tPacket = outer;
+    }
 }
-
-// %hookf(BOOL, ACBKeyLookup, void *mgr, void *addr, uint8_t *outKey) {
-//     void *prev = tKeyMgr;
-//     tKeyMgr = mgr;
-// #ifdef ACB_DEBUG
-//     if (tInParse) {
-//         BOOL same = mgr == tParseMgr;
-//         if (same) gMgrSame++; else gMgrDiff++;
-//         if (ACBShouldLog(@"mgrcmp", same ? @"same" : @"diff", 600))
-//             ACBLog(@"TEST mgr: keyLookup=%p parse=%p %@", mgr, tParseMgr, same ? @"same" : @"DIFFERENT");
-//     }
-// #endif
-//     BOOL ok = %orig;
-//     tKeyMgr = prev;
-//     return ok;
-// }
 
 %hookf(id, ACBSNForAddr, void *obj, id addrObj) {
     id sn = %orig;
-    // addrObj must be non-nil: [nil caseInsensitiveCompare:] would report a match.
-    if (sn || !tInParse || !tKeyMgr || !addrObj) return sn;
-    NSString *caseID = ACBCurrentCaseID();
+    ACBPacket *packet = tPacket;
+    if (!packet) return sn;
+    packet->ident = nil;
+    packet->key = nil;
+    if (sn || !packet->manager || !addrObj) return sn;
     NSString *a = [addrObj description];
-    if (!caseID || [a caseInsensitiveCompare:caseID] != NSOrderedSame) return sn;
-    NSString *caseSN = ACBCaseSN(tKeyMgr);
+    if (!ACBMayDecodeCaseID(a, &packet->generation)) return sn;
+    NSData *key = nil;
+    NSString *caseSN = ACBCaseSN(packet->manager, &key);
     if (!caseSN) return sn;
-    tSNFaked = YES;
+    packet->ident = [a copy];
+    packet->key = [key copy];
 #ifdef ACB_DEBUG
     gFaked++;
     if (ACBShouldLog(@"fake", a, 300)) ACBLog(@"serialNumberForAddress(%@) nil -> case SN %@", a, caseSN);
@@ -102,10 +92,14 @@ static BOOL ACBPlainLooksValid(const uint8_t *p) {
 // Only act right after the tweak substituted the serial: an invalid plaintext returns an error so the parser drops it.
 %hookf(int, ccecb_one_shot, const void *mode, size_t keyLen, const uint8_t *key, size_t nblocks, const uint8_t *in, uint8_t *outBuf) {
     int r = %orig;
-    if (!tInParse || !tSNFaked) return r;
-    tSNFaked = NO;
+    ACBPacket *packet = tPacket;
+    if (!packet || !packet->ident || !key || keyLen != packet->key.length ||
+        memcmp(key, packet->key.bytes, keyLen) != 0) return r;
+    NSString *ident = packet->ident;
+    packet->ident = nil;
+    packet->key = nil;
     if (r != 0 || !outBuf || nblocks < 1) return r;
-    BOOL valid = ACBPlainLooksValid(outBuf);
+    BOOL valid = ACBPlainLooksValid(outBuf) && ACBConfirmCaseID(ident, packet->generation);
 #ifdef ACB_DEBUG
     if (valid) { gAccepted++; ACBMeasurePacket(outBuf); } else gRejected++;
     NSString *plain = ACBHex(outBuf, 16);
@@ -124,6 +118,5 @@ static BOOL ACBPlainLooksValid(const uint8_t *p) {
 
 void ACBInitCaseKey(void *parseAdv, void *snForAddr, void *ecbOneShot, uint32_t keyDictOffset) {
     gKeyDictOff = keyDictOffset;
-    // ACBKeyLookup = keyLookup (disabled, see above)
     %init(CaseKey, ACBParseAdv = parseAdv, ACBSNForAddr = snForAddr, ccecb_one_shot = ecbOneShot);
 }

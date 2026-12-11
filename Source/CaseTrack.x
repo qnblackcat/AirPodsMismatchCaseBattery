@@ -8,7 +8,18 @@
 
 static os_unfair_lock gCaseLock = OS_UNFAIR_LOCK_INIT;
 static NSString *gCaseID;
-static NSMutableSet *gOldCaseIDs;   // previous case UUIDs, whose power sources must be removed
+static NSString *gPreviousCaseID;
+static NSString *gCandidateID;
+static uint64_t gCaseGeneration;
+
+@interface CBAccessoryInfo (ACBCaseSource)
+- (struct OpaqueIOPSPowerSourceID *)powerSourceIDCase;
+- (NSDictionary *)powerSourceDetailsCase;
+@end
+
+static BOOL ACBCaseIDMatches(NSString *a, NSString *b) {
+    return a && b && [a caseInsensitiveCompare:b] == NSOrderedSame;
+}
 
 NSString *ACBCurrentCaseID(void) {
     os_unfair_lock_lock(&gCaseLock);
@@ -30,46 +41,71 @@ static void ACBNoteDevice(CBDevice *d, int src) {
     BOOL firstForSrc = NO, knownCase = NO;
     os_unfair_lock_lock(&gCaseLock);
     if (![seen[src] isEqualToString:ident]) { seen[src] = [ident copy]; firstForSrc = YES; }
-    knownCase = [gCaseID isEqualToString:ident];
+    knownCase = ACBCaseIDMatches(gCaseID, ident);
     os_unfair_lock_unlock(&gCaseLock);
-    if (firstForSrc) ACBLog(@"TEST case uuid %@ seen via %s (%@)", ident, srcName[src], knownCase ? @"already current" : @"NEW");
+    if (firstForSrc) ACBLog(@"TEST case uuid %@ seen via %s (%@)", ident, srcName[src], knownCase ? @"already current" : @"not current");
 #endif
-    BOOL changed = NO;
     os_unfair_lock_lock(&gCaseLock);
-    if (![gCaseID isEqualToString:ident]) {
-        if (gCaseID) {
-            if (!gOldCaseIDs) gOldCaseIDs = [NSMutableSet set];
-            if (gOldCaseIDs.count > 50) [gOldCaseIDs removeAllObjects];
-            [gOldCaseIDs addObject:gCaseID];
-        }
-        [gOldCaseIDs removeObject:ident];
-        gCaseID = [ident copy];
-        changed = YES;
-    }
+    if (!ACBCaseIDMatches(ident, gCaseID) && !ACBCaseIDMatches(ident, gPreviousCaseID) &&
+        !ACBCaseIDMatches(ident, gCandidateID)) gCandidateID = [ident copy];
     os_unfair_lock_unlock(&gCaseLock);
-    if (changed) ACBLog(@"case id -> %@", ident);
 }
 
-// Apple treats every case address as a new accessory and only removes the old power source when the screen turns off,
-// which leaves two "AirPods Case" entries in the widget. Once the case shows up under its current UUID, remove the
-// entries of its previous UUIDs. Runs on CBAccessoryDaemon's dispatch queue.
-static void ACBRemoveStaleCaseInfos(CBAccessoryDaemon *daemon, NSString *current) {
+// Snapshot the rotation at lookup. Another discovery during decryption may replace the
+// candidate, but only a confirmed rotation makes an in-flight result obsolete.
+BOOL ACBMayDecodeCaseID(NSString *ident, uint64_t *generation) {
+    os_unfair_lock_lock(&gCaseLock);
+    BOOL eligible = ACBCaseIDMatches(ident, gCaseID) || ACBCaseIDMatches(ident, gCandidateID);
+    *generation = gCaseGeneration;
+    os_unfair_lock_unlock(&gCaseLock);
+    return eligible;
+}
+
+BOOL ACBConfirmCaseID(NSString *ident, uint64_t generation) {
+    os_unfair_lock_lock(&gCaseLock);
+    BOOL current = ACBCaseIDMatches(ident, gCaseID);
+    BOOL changed = !current && generation == gCaseGeneration && !ACBCaseIDMatches(ident, gPreviousCaseID);
+    if (changed) {
+        gPreviousCaseID = gCaseID;
+        gCaseID = [ident copy];
+        if (ACBCaseIDMatches(ident, gCandidateID)) gCandidateID = nil;
+        gCaseGeneration++;
+    }
+    os_unfair_lock_unlock(&gCaseLock);
+    if (changed) ACBLog(@"confirmed case id -> %@", ident);
+    return current || changed;
+}
+
+// Runs after discovery on the daemon queue. Keep the previous UUID even after a successful
+// removal so a new power source for that UUID can be removed on the next wake.
+static void ACBRemoveStaleCaseInfo(CBAccessoryDaemon *daemon, NSString *callbackID) {
+    os_unfair_lock_lock(&gCaseLock);
+    NSString *current = gCaseID;
+    NSString *previous = gPreviousCaseID;
+    os_unfair_lock_unlock(&gCaseLock);
+    if (!previous || !(ACBCaseIDMatches(callbackID, current) || ACBCaseIDMatches(callbackID, previous))) return;
+
     NSMutableDictionary *map = nil;
     @try { map = [daemon valueForKey:@"accessoryInfoMap"]; } @catch (NSException *e) { return; }
     if (![map isKindOfClass:[NSMutableDictionary class]]) return;
-    for (id key in [map allKeys]) {
-        NSString *k = [key description];
-        if ([k caseInsensitiveCompare:current] == NSOrderedSame) continue;
-        os_unfair_lock_lock(&gCaseLock);
-        BOOL old = [gOldCaseIDs containsObject:k];
-        if (old) [gOldCaseIDs removeObject:k];
-        os_unfair_lock_unlock(&gCaseLock);
-        if (!old) continue;
-        CBAccessoryInfo *info = map[key];
-        ACBLog(@"remove stale case info %@ (current %@)", k, current);
-        if ([info isKindOfClass:%c(CBAccessoryInfo)]) [info powerSourceRemove];
-        [map removeObjectForKey:key];
+    CBAccessoryInfo *replacement = nil;
+    id staleKey = nil;
+    for (id key in map) {
+        NSString *ident = [key description];
+        if (ACBCaseIDMatches(ident, current)) replacement = map[key];
+        else if (ACBCaseIDMatches(ident, previous)) staleKey = key;
     }
+    if (!staleKey || ![replacement respondsToSelector:@selector(powerSourceIDCase)] ||
+        ![replacement respondsToSelector:@selector(powerSourceDetailsCase)] || ![replacement powerSourceIDCase]) return;
+    NSDictionary *details = [replacement powerSourceDetailsCase];
+    if (![details[@"Part Identifier"] isEqual:@"Case"] ||
+        !ACBCaseIDMatches([details[@"Accessory Identifier"] description], current) || !details[@"Current Capacity"]) return;
+
+    CBAccessoryInfo *stale = map[staleKey];
+    if (![stale isKindOfClass:%c(CBAccessoryInfo)] || stale == replacement) return;
+    ACBLog(@"remove stale case info %@ (published %@, callback %@)", staleKey, current, callbackID);
+    [stale powerSourceRemove];
+    [map removeObjectForKey:staleKey];
 }
 
 %group CaseTrack
@@ -78,9 +114,7 @@ static void ACBRemoveStaleCaseInfos(CBAccessoryDaemon *daemon, NSString *current
 
 - (void)_accessoryDiscoveryFoundDevice:(CBDevice *)dev {
     %orig;
-    NSString *cur = ACBCurrentCaseID();
-    NSString *ident = dev.identifier;   // [nil caseInsensitiveCompare:] returns NSOrderedSame, so check for nil first
-    if (cur && ident && [ident caseInsensitiveCompare:cur] == NSOrderedSame) ACBRemoveStaleCaseInfos(self, cur);
+    ACBRemoveStaleCaseInfo(self, dev.identifier);
 }
 
 %end
