@@ -41,14 +41,13 @@ static void *ACBFindSymbol(const char *image, const char *sym) {
         ACBLog(@"bluetoothd functions not found (ccecb_one_shot=%p), tweak disabled", ecb);
         return;
     }
-    ACBInitCaseTrack();
+    const char *iokit = "/System/Library/Frameworks/IOKit.framework/Versions/A/IOKit";
+    ACBInitCaseTrack(ACBFindSymbol(iokit, "_IOPSSetPowerSourceDetails"));
     ACBInitCaseKey(t.fn[ACBFnParseAdv], t.fn[ACBFnSNForAddr], ecb, t.keyDictOffset);
     ACBInitCaseBattery(t.fn[ACBFnAACPDispatch], t.fn[ACBFnAACPBattery]);   // Settings page
 
 #ifdef ACB_DEBUG
-    const char *iokit = "/System/Library/Frameworks/IOKit.framework/Versions/A/IOKit";
-    ACBInitDebugHooks(ACBFindSymbol(iokit, "_IOPSSetPowerSourceDetails"), ACBFindSymbol(iokit, "_IOPSReleasePowerSource"),
-                      t.fn[ACBFnBattStatus]);
+    ACBInitDebugHooks(ACBFindSymbol(iokit, "_IOPSReleasePowerSource"), t.fn[ACBFnBattStatus]);
     ACBHeartbeatStart();
 #endif
 }

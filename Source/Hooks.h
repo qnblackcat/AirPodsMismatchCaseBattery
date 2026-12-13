@@ -6,8 +6,8 @@
 // CaseTrack.x
 NSString *ACBCurrentCaseID(void);   // current UUID of the case's Find My near-owner advertisement, or nil
 BOOL ACBMayDecodeCaseID(NSString *ident, uint64_t *generation);
-BOOL ACBConfirmCaseID(NSString *ident, uint64_t generation);
-void ACBInitCaseTrack(void);
+BOOL ACBConfirmCaseID(NSString *ident, uint64_t generation, NSString *serial);
+void ACBInitCaseTrack(void *iopsSet);
 
 // CaseKey.x: runtime pointers of the parser, serial-for-address and ccecb_one_shot, offset of the key dictionary
 // in the key manager (0x218 on 17.1.1, 0x1f8 on 16.3.1).
@@ -18,7 +18,7 @@ void ACBNoteCaseBattery(uint8_t raw);   // byte 3 of an accepted case AccessoryS
 void ACBInitCaseBattery(void *aacpDispatch, void *aacpBattery);
 
 #ifdef ACB_DEBUG
-// Debug.x (debug build only). iopsSet / iopsRelease may be NULL.
+// Debug.x (debug build only).
 // batteryStatus = sub_1003c2158 (reply of kCBMsgIdAccessoryGetDeviceBatteryStatusMsg). Any may be NULL.
-void ACBInitDebugHooks(void *iopsSet, void *iopsRelease, void *batteryStatus);
+void ACBInitDebugHooks(void *iopsRelease, void *batteryStatus);
 #endif

@@ -17,6 +17,7 @@ BOOL ACBShouldLog(NSString *key, NSString *val, double interval);
 void ACBMeasurePacket(const uint8_t *plain);
 // 30 s heartbeat with the counters below.
 void ACBHeartbeatStart(void);
+void ACBLogPowerSourceSet(uint64_t psid, NSDictionary *details);
 
 extern unsigned gCaseFlags;                    // case accessoryStatusFlags (bit 0 = lid closed)
 extern uint32_t gFaked, gAccepted, gRejected;  // serial substitutions, accepted / rejected case packets

@@ -13,6 +13,7 @@ static uint32_t gKeyDictOff;
 typedef struct {
     void *manager;
     NSString *__strong ident;
+    NSString *__strong serial;
     NSData *__strong key;
     uint64_t generation;
 } ACBPacket;
@@ -72,6 +73,7 @@ static BOOL ACBPlainLooksValid(const uint8_t *p) {
     ACBPacket *packet = tPacket;
     if (!packet) return sn;
     packet->ident = nil;
+    packet->serial = nil;
     packet->key = nil;
     if (sn || !packet->manager || !addrObj) return sn;
     NSString *a = [addrObj description];
@@ -80,6 +82,7 @@ static BOOL ACBPlainLooksValid(const uint8_t *p) {
     NSString *caseSN = ACBCaseSN(packet->manager, &key);
     if (!caseSN) return sn;
     packet->ident = [a copy];
+    packet->serial = [caseSN copy];
     packet->key = [key copy];
 #ifdef ACB_DEBUG
     gFaked++;
@@ -96,10 +99,12 @@ static BOOL ACBPlainLooksValid(const uint8_t *p) {
     if (!packet || !packet->ident || !key || keyLen != packet->key.length ||
         memcmp(key, packet->key.bytes, keyLen) != 0) return r;
     NSString *ident = packet->ident;
+    NSString *serial = packet->serial;
     packet->ident = nil;
+    packet->serial = nil;
     packet->key = nil;
     if (r != 0 || !outBuf || nblocks < 1) return r;
-    BOOL valid = ACBPlainLooksValid(outBuf) && ACBConfirmCaseID(ident, packet->generation);
+    BOOL valid = ACBPlainLooksValid(outBuf) && ACBConfirmCaseID(ident, packet->generation, serial);
 #ifdef ACB_DEBUG
     if (valid) { gAccepted++; ACBMeasurePacket(outBuf); } else gRejected++;
     NSString *plain = ACBHex(outBuf, 16);

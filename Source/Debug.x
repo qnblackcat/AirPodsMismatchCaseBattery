@@ -39,10 +39,7 @@ static NSMutableDictionary *ACBPSInfo(void) {
 
 %end
 
-%group DebugIOPS
-
-%hookf(int, IOPSSetPowerSourceDetails, uint64_t psid, CFDictionaryRef details) {
-    NSDictionary *d = (__bridge NSDictionary *)details;
+void ACBLogPowerSourceSet(uint64_t psid, NSDictionary *d) {
     NSString *desc = [NSString stringWithFormat:@"part=%@ name=%@ transport=%@ acc=%@ cap=%@ chg=%@", d[@"Part Identifier"], d[@"Name"],
                       d[@"Transport Type"], d[@"Accessory Identifier"], d[@"Current Capacity"], d[@"Is Charging"]];
     BOOL fresh;
@@ -51,8 +48,9 @@ static NSMutableDictionary *ACBPSInfo(void) {
         ACBPSInfo()[@(psid)] = desc;
     }
     if (fresh) ACBLog(@"IOPS set id=%llx %@", psid, desc);
-    return %orig;
 }
+
+%group DebugIOPS
 
 %hookf(int, IOPSReleasePowerSource, uint64_t psid) {
     NSString *info;
@@ -81,8 +79,8 @@ typedef struct { uint8_t level; uint32_t charging; } ACBBattEntry;
 
 %end
 
-void ACBInitDebugHooks(void *iopsSet, void *iopsRelease, void *batteryStatus) {
-    if (iopsSet && iopsRelease) %init(DebugIOPS, IOPSSetPowerSourceDetails = iopsSet, IOPSReleasePowerSource = iopsRelease);
+void ACBInitDebugHooks(void *iopsRelease, void *batteryStatus) {
+    if (iopsRelease) %init(DebugIOPS, IOPSReleasePowerSource = iopsRelease);
     if (batteryStatus) %init(DebugBattStatus, ACBBatteryStatus = batteryStatus);
     %init(DebugScan);
 }

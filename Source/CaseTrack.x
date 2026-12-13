@@ -2,6 +2,7 @@
 // The case rotates its private address (and so the CBDevice UUID) every ~15-20 minutes.
 
 #import <os/lock.h>
+#import <CommonCrypto/CommonDigest.h>
 #import "Private.h"
 #import "Hooks.h"
 #import "Debug.h"
@@ -9,6 +10,8 @@
 static os_unfair_lock gCaseLock = OS_UNFAIR_LOCK_INIT;
 static NSString *gCaseID;
 static NSString *gPreviousCaseID;
+static NSString *gPublishedID;
+static NSString *gPreviousPublishedID;
 static NSString *gCandidateID;
 static uint64_t gCaseGeneration;
 
@@ -61,13 +64,27 @@ BOOL ACBMayDecodeCaseID(NSString *ident, uint64_t *generation) {
     return eligible;
 }
 
-BOOL ACBConfirmCaseID(NSString *ident, uint64_t generation) {
+// A namespaced UUIDv8 from the first 128 bits of SHA-256. Keep the input format
+// stable: accessory widgets persist this UUID when the user selects the case.
+static NSString *ACBPublishedIDForSerial(NSString *serial) {
+    NSString *name = [@"com.qn.airpodsmismatchcasebattery/case/" stringByAppendingString:serial];
+    NSData *bytes = [name dataUsingEncoding:NSUTF8StringEncoding];
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(bytes.bytes, (CC_LONG)bytes.length, digest);
+    digest[6] = (digest[6] & 0x0f) | 0x80;
+    digest[8] = (digest[8] & 0x3f) | 0x80;
+    return [[NSUUID alloc] initWithUUIDBytes:digest].UUIDString;
+}
+
+BOOL ACBConfirmCaseID(NSString *ident, uint64_t generation, NSString *serial) {
     os_unfair_lock_lock(&gCaseLock);
     BOOL current = ACBCaseIDMatches(ident, gCaseID);
     BOOL changed = !current && generation == gCaseGeneration && !ACBCaseIDMatches(ident, gPreviousCaseID);
     if (changed) {
         gPreviousCaseID = gCaseID;
+        gPreviousPublishedID = gPublishedID;
         gCaseID = [ident copy];
+        gPublishedID = ACBPublishedIDForSerial(serial);
         if (ACBCaseIDMatches(ident, gCandidateID)) gCandidateID = nil;
         gCaseGeneration++;
     }
@@ -136,6 +153,34 @@ static void ACBRemoveStaleCaseInfo(CBAccessoryDaemon *daemon, NSString *callback
 
 %end
 
-void ACBInitCaseTrack(void) {
+%group CaseIOPS
+
+%hookf(int, IOPSSetPowerSourceDetails, uint64_t psid, CFDictionaryRef details) {
+    NSDictionary *published = (__bridge NSDictionary *)details;
+    if ([published[@"Part Identifier"] isEqual:@"Case"]) {
+        NSString *ident = [published[@"Accessory Identifier"] description];
+        os_unfair_lock_lock(&gCaseLock);
+        NSString *stableID = nil;
+        if (ACBCaseIDMatches(ident, gCaseID)) stableID = gPublishedID;
+        else if (ACBCaseIDMatches(ident, gPreviousCaseID)) stableID = gPreviousPublishedID;
+        os_unfair_lock_unlock(&gCaseLock);
+
+        if (stableID) {
+            // CBAccessoryInfo retains the original details for updates and stale-source cleanup.
+            NSMutableDictionary *copy = [published mutableCopy];
+            copy[@"Accessory Identifier"] = stableID;
+            published = copy;
+        }
+    }
+#ifdef ACB_DEBUG
+    ACBLogPowerSourceSet(psid, published);
+#endif
+    return %orig(psid, (__bridge CFDictionaryRef)published);
+}
+
+%end
+
+void ACBInitCaseTrack(void *iopsSet) {
     %init(CaseTrack);
+    if (iopsSet) %init(CaseIOPS, IOPSSetPowerSourceDetails = iopsSet);
 }
