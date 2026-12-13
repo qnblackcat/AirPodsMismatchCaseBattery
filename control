@@ -1,6 +1,6 @@
 Package: com.qn.airpodsmismatchcasebattery
 Name: AirPodsMismatchCaseBattery
-Version: 1.0.1
+Version: 1.1.0
 Architecture: iphoneos-arm64
 Description: Displays the battery percentage of the AirPods Pro 2 charging case (even when the lid is closed) within widgets and the settings menu. Useful for AirPods units that show "mismatch" or "setup incomplete" errors (for example, when AirPods are purchased secondhand or have been paired with a different set of earbuds)
 Maintainer: Qn <qnblackcat@gmail.com>
