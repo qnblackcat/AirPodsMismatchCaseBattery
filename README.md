@@ -1,9 +1,10 @@
 # AirPodsMismatchCaseBattery
 
-Shows the **AirPods Pro 2 charging case battery** (even with the lid closed) for a set whose earbuds and case do not match, so iOS reports **"Mismatch"** or **"Setup Incomplete"** and hides the case percentage.
+Shows the **AirPods Pro 2 charging case battery** for a set whose earbuds and case do not match, so iOS reports **"Mismatch"** or **"Setup Incomplete"** and hides the case percentage.
 
-- The "AirPods Case" entry appears in the **Battery widget**, with the lid open or closed, and follows charging state changes within a second or so.
+- The "AirPods Case" entry appears in the **Battery widget** & **Accessory Circular widget (Lock screen)**, with the lid open or closed, and follows charging state changes within a second or so.
 - The **Settings > Bluetooth > AirPods** page shows the case battery again while an earbud is out of the case.
+- Accessory Circular widget 
 - Works for sets where one earbud was replaced, or the case and earbuds were bought separately. A genuine matched set does not need it.
 
 ## Why this tweak exists
